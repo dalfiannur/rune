@@ -765,3 +765,33 @@ fn ear_clip_ring_scales_subquadratically_on_large_bridged_rings() {
         }
     }
 }
+
+/// Twice the signed area over the longest edge: the height of the thinnest way across.
+fn height(verts: &[[f32; 2]], [a, b, c]: [usize; 3]) -> f32 {
+    let [a, b, c] = [a, b, c].map(|i| verts[i]);
+    let area2 = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+    let edge = |p: [f32; 2], q: [f32; 2]| (q[0] - p[0]).hypot(q[1] - p[1]);
+    area2 / edge(a, b).max(edge(b, c)).max(edge(c, a))
+}
+
+#[test]
+fn a_butt_cap_midpoint_left_off_its_line_by_rounding_makes_no_sliver() {
+    // A diagonal stroke's outline, with the midpoint of each butt end as a vertex.
+    let outline = [
+        [1.781_688_3_f32, 1.781_688_3],
+        [1.466_727_4, 2.096_649_4],
+        [5.030_103_7, 5.660_026],
+        [5.345_064_6, 5.345_064_6],
+        [5.660_026, 5.030_103_7],
+        [2.096_649_4, 1.466_727_4],
+    ];
+    // Far from the origin, rounding moves the midpoints off their ends' line.
+    let at = |dx: f32, dy: f32| outline.map(|[x, y]| [x + dx, y + dy]).to_vec();
+    let (one, two) = (at(72.996_43, 0.908_444), at(84.996_43, 0.908_444));
+    // One contour and two take different triangulators.
+    for contours in [vec![one.clone()], vec![one, two]] {
+        let (verts, tris) = triangulate_compound(&contours, FillRule::NonZero);
+        assert_eq!(tris.len(), 2 * contours.len());
+        assert!(tris.iter().all(|&(tri, _)| height(&verts, tri) > 0.1));
+    }
+}

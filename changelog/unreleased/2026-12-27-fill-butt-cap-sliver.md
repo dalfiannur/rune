@@ -1,0 +1,1 @@
+- Filling a path no longer paints a block past a corner when a vertex that lies on a straight edge is rounded a hair off it (the butt end of a diagonal stroke outline, such as a small `×` icon): such vertices are dropped before triangulating, so ear clipping cannot make a sliver of them.

@@ -8,6 +8,7 @@
 mod bvh;
 mod fallback;
 mod ring;
+mod straight;
 
 use std::cell::{Cell, RefCell, RefMut};
 use std::ops::Range;
@@ -632,6 +633,13 @@ fn sanitize_contours(contours: &[Vec<[f32; 2]>], out: &mut FlatContours) {
         while out.pts.len() - start >= 2 && dist2(out.pts[start], *out.pts.last().unwrap()) <= eps2
         {
             out.pts.pop();
+        }
+        if let Some(kept) = straight::corners(out.pts.len() - start, |i| out.pts[start + i]) {
+            // In order, so each corner moves down onto a slot already read.
+            for (to, &from) in kept.iter().enumerate() {
+                out.pts[start + to] = out.pts[start + from];
+            }
+            out.pts.truncate(start + kept.len());
         }
         if out.pts.len() - start >= 3 && !is_collinear(&out.pts[start..], eps) {
             out.ranges.push(start..out.pts.len());
