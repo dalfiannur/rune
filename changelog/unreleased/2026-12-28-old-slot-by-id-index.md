@@ -1,0 +1,1 @@
+- A commit that shifts many elements, such as one that mounts or drops some ahead of thousands of others, no longer takes quadratic time: the pre-commit slot of a moved element is looked up in an index built once per commit instead of by scanning the undo journal.

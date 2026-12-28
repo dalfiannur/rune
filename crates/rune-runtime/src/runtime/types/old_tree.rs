@@ -5,6 +5,7 @@
 //! `O(|undo| + |inserted|)` time and resets only touched slots in `O(|undo|)` time so steady-state
 //! commits avoid cloning `TreeState` or clearing `O(slot_cap)` tables.
 
+use std::cell::{Cell, RefCell};
 use std::iter::FusedIterator;
 
 use super::topo::decode;
@@ -16,6 +17,9 @@ const REMOVED_TAG: u32 = 1u32 << 31;
 const INDEX_MASK: u32 = !REMOVED_TAG;
 const EXIT_UNTOUCHED: u8 = 2;
 const SCRATCH_TRIM_FLOOR: usize = 64;
+/// Up to this many journalled slots, [`OldTreeView::old_slot_by_id`] scans them instead of
+/// indexing them.
+const ID_SCAN_MAX: usize = 32;
 const OVERRIDE_TRIM_FLOOR: usize = 16;
 
 /// Reusable scratch tables indexing [`CommitUndo`] entries for [`OldTreeView`].
@@ -31,6 +35,10 @@ pub struct OldTreeScratch {
     inserted_gen: u32,
     parked_stamp: Vec<u32>,
     parked_gen: u32,
+    /// Pre-commit id to journalled slot, built by the first lookup that needs it.
+    slot_by_id: RefCell<HashMap<NodeId, NodeSlot>>,
+    /// Journal entries `slot_by_id` indexes; zero when it is not built.
+    ids_indexed: Cell<usize>,
     #[cfg(debug_assertions)]
     populated: bool,
 }
@@ -232,6 +240,7 @@ impl OldTreeScratch {
         if !self.undo_overrides.is_empty() {
             self.undo_overrides.clear();
         }
+        self.forget_ids();
         #[cfg(debug_assertions)]
         {
             self.populated = false;
@@ -254,6 +263,19 @@ impl OldTreeScratch {
                 .capacity()
                 .saturating_mul(size_of::<(NodeId, Option<MRect>)>().saturating_add(1)),
         )
+        .saturating_add(
+            self.slot_by_id
+                .borrow()
+                .capacity()
+                .saturating_mul(size_of::<(NodeId, NodeSlot)>().saturating_add(1)),
+        )
+    }
+
+    /// Empties the id index, keeping its capacity.
+    fn forget_ids(&mut self) {
+        if self.ids_indexed.replace(0) != 0 {
+            self.slot_by_id.get_mut().clear();
+        }
     }
 
     /// Drops and shrinks backing storage after an idle rest when no view is active.
@@ -270,6 +292,8 @@ impl OldTreeScratch {
         self.parked_stamp.clear();
         self.parked_gen = 0;
         self.undo_overrides.clear();
+        self.forget_ids();
+        shrink_map(self.slot_by_id.get_mut(), SCRATCH_TRIM_FLOOR);
         shrink_vec(&mut self.undo_node_idx, SCRATCH_TRIM_FLOOR);
         shrink_vec(&mut self.undo_topo_idx, SCRATCH_TRIM_FLOOR);
         shrink_vec(&mut self.undo_origin_idx, SCRATCH_TRIM_FLOOR);
@@ -526,7 +550,8 @@ impl<'a> OldTreeView<'a> {
     }
 
     /// Resolves `id` to its pre-commit slot using `cur_hint` first (O(1) when `id` stayed in
-    /// place), falling back to scanning `undo.removed` and `undo.updated_nodes`.
+    /// place), falling back to the journalled slots: `undo.removed`, `undo.updated_nodes`, then
+    /// `undo.parked_staged`.
     #[inline]
     #[doc(hidden)]
     pub fn old_slot_by_id(&self, id: NodeId, cur_hint: Option<NodeSlot>) -> Option<NodeSlot> {
@@ -535,22 +560,34 @@ impl<'a> OldTreeView<'a> {
         {
             return Some(s);
         }
-        for (s, _, _, _, _) in &self.undo.removed {
-            if self.old_node(*s).is_some_and(|n| n.id == id) {
-                return Some(*s);
-            }
+        self.journalled_slot_by_id(id)
+    }
+
+    /// A commit that shifts slots misses the hint for every node after the shift, so a large
+    /// journal is indexed once: scanning it per node is quadratic in the tree.
+    fn journalled_slot_by_id(&self, id: NodeId) -> Option<NodeSlot> {
+        let undo = self.undo;
+        let journalled = undo.removed.len() + undo.updated_nodes.len() + undo.parked_staged.len();
+        let slots = || {
+            let removed = undo.removed.iter().map(|entry| entry.0);
+            let updated = undo.updated_nodes.iter().map(|entry| entry.0);
+            removed.chain(updated).chain(undo.parked_staged.iter().copied())
+        };
+        if journalled <= ID_SCAN_MAX {
+            return slots().find(|&s| self.old_node(s).is_some_and(|n| n.id == id));
         }
-        for (s, _) in &self.undo.updated_nodes {
-            if self.old_node(*s).is_some_and(|n| n.id == id) {
-                return Some(*s);
+        if self.scratch.ids_indexed.get() != journalled {
+            let mut index = self.scratch.slot_by_id.borrow_mut();
+            index.clear();
+            index.reserve(journalled);
+            for s in slots() {
+                if let Some(node) = self.old_node(s) {
+                    index.entry(node.id).or_insert(s);
+                }
             }
+            self.scratch.ids_indexed.set(journalled);
         }
-        for &s in &self.undo.parked_staged {
-            if self.old_node(s).is_some_and(|n| n.id == id) {
-                return Some(s);
-            }
-        }
-        None
+        self.scratch.slot_by_id.borrow().get(&id).copied()
     }
 
     /// Searches removed, updated, and staged-parked pre-commit entries for the first slot whose
@@ -620,6 +657,53 @@ mod tests {
             n.geom_flags.set(NodeGeomFlags::EXITING, true);
         }
         n
+    }
+
+    /// The old slot of every id in `ids`, hinted at a slot that does not hold it.
+    fn slots_of(view: &OldTreeView<'_>, ids: &[u64]) -> Vec<Option<NodeSlot>> {
+        ids.iter()
+            .map(|&id| view.old_slot_by_id(NodeId(id), Some(usize::MAX)))
+            .collect()
+    }
+
+    #[test]
+    fn a_large_journal_resolves_ids_as_a_scan_does_and_forgets_them_on_reset() {
+        let len = ID_SCAN_MAX * 2;
+        let mut nodes: Vec<Node> = (0..len).map(|i| node_with_id(100 + i as u64, false)).collect();
+        let topo = vec![SlotTopo::EMPTY; len];
+        let origins = vec![[0.0, 0.0]; len];
+        let overrides = HashMap::default();
+
+        // Every slot but the last takes the id before its own, as when a node is inserted at
+        // the front, and the last one is removed.
+        let mut undo = CommitUndo::default();
+        undo.save_scalars(len, Some(0), 0, len, len);
+        for (slot, node) in nodes.iter_mut().enumerate().take(len - 1) {
+            undo.record_updated_node(slot, node.clone());
+            node.id = NodeId(99 + slot as u64);
+        }
+        undo.record_removed(len - 1, nodes[len - 1].clone(), SlotTopo::EMPTY, [0.0, 0.0], false);
+        nodes[len - 1] = Node::tombstone();
+
+        let mut scratch = OldTreeScratch::default();
+        scratch.populate(len, &undo, &[]);
+        let view = scratch.view(&nodes, &topo, &origins, &overrides, None, &undo);
+        assert_eq!(
+            slots_of(&view, &[100, 101, 100 + len as u64 - 1, 99, 5]),
+            [Some(0), Some(1), Some(len - 1), None, None]
+        );
+        scratch.reset(&undo);
+
+        // A later journal of the same length is indexed anew.
+        let mut other = CommitUndo::default();
+        other.save_scalars(len, Some(0), 0, len, len);
+        for (slot, node) in nodes.iter().enumerate() {
+            other.record_updated_node(slot, node.clone());
+        }
+        scratch.populate(len, &other, &[]);
+        let view = scratch.view(&nodes, &topo, &origins, &overrides, None, &other);
+        assert_eq!(slots_of(&view, &[99, 101]), [Some(0), Some(2)]);
+        scratch.reset(&other);
     }
 
     #[test]
