@@ -102,6 +102,8 @@ pub struct WarmRenderer {
     #[doc(hidden)]
     pub backdrop_used: bool,
     #[doc(hidden)]
+    pub layers_read_backdrop: bool,
+    #[doc(hidden)]
     pub backdrop_blur: Option<Box<dyn layers_core::BackdropBlurBackend>>,
     #[doc(hidden)]
     pub breakers: breaker::Breakers,
@@ -190,6 +192,7 @@ impl Renderer {
             effects,
             backdrops,
             backdrop_used,
+            layers_read_backdrop,
             backdrop_blur,
             breakers,
             uber_check,
@@ -262,6 +265,7 @@ impl Renderer {
             effects,
             backdrops,
             backdrop_used,
+            layers_read_backdrop,
             backdrop_blur,
             breakers,
             uber_check,
@@ -383,6 +387,7 @@ impl Renderer {
             effects,
             backdrops,
             backdrop_used,
+            layers_read_backdrop,
             backdrop_blur,
             breakers,
             uber_check,
@@ -453,6 +458,7 @@ impl Renderer {
             effects,
             backdrops,
             backdrop_used,
+            layers_read_backdrop,
             backdrop_blur,
             breakers,
             uber_check,

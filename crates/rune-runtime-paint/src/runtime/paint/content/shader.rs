@@ -43,7 +43,8 @@ use super::*;
         params,
         param_count,
     )
-    .with_pending(shader.pending_mode());
+    .with_pending(shader.pending_mode())
+    .with_backdrop(shader.reads_backdrop());
     if let Some((surface_place, image_filter, snap_u)) = args.tex_ctx {
         let exact_size = [
             (args.r_exact[2] - args.r_exact[0]).max(0.0),

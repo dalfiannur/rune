@@ -644,6 +644,9 @@ macro_rules! def_renderer {
             pub backdrops: Vec<Backdrop>,
             #[doc(hidden)]
             pub backdrop_used: bool,
+            /// A layer's shader reads what is under it, so the frame pass has to split.
+            #[doc(hidden)]
+            pub layers_read_backdrop: bool,
             #[doc(hidden)]
             pub backdrop_blur: Option<Box<dyn layers_core::BackdropBlurBackend>>,
             #[doc(hidden)]

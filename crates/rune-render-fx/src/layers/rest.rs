@@ -269,6 +269,10 @@ impl LayersRestFxExt for crate::Renderer {
     /// stays while it holds them and isn't four times their area. (A frosted pill in a
     /// 2560x1440 window keeps kilobytes where two copies of the window were 43 MB.)
     fn backdrop_frame(&self, (vw, vh): (u32, u32), cull_root_blurs: bool) -> ([u32; 2], [u32; 2]) {
+        // A layer's shader reads under wherever the layer lands.
+        if !shaders_over_backdrop(self).is_empty() {
+            return ([0, 0], [vw.max(1), vh.max(1)]);
+        }
         let mut reads: Option<[u32; 4]> = None;
         for (at, i) in &self.effects {
             let is_blur = i.kind() == Some(Kind::BackdropBlur);
@@ -324,13 +328,15 @@ impl LayersRestFxExt for crate::Renderer {
     /// left it in `self.extra`. Unused copies age out via [`pass::BackdropRetention`], unbinding
     /// their `BackdropBlur` source bind groups so `wgpu` releases the GPU textures.
     fn prepare_backdrops(&mut self, device: &rune_gpu::Device, viewport: (u32, u32), cull_root_blurs: bool) {
-        if self.effects.is_empty() && self.backdrops.is_empty() {
+        let shaders = shaders_over_backdrop(self);
+        self.layers_read_backdrop = !shaders.is_empty();
+        if self.effects.is_empty() && self.backdrops.is_empty() && shaders.is_empty() {
             self.backdrop_used = false;
             return;
         }
         let bb_hooked = backdrop_blur::hooks::get().is_some();
-        let mut main_used = false;
-        let mut layer_used = false;
+        let mut main_used = shaders.iter().any(|&(_, in_layer)| !in_layer);
+        let mut layer_used = shaders.iter().any(|&(_, in_layer)| in_layer);
         for &(at, ref i) in &self.effects {
             let is_blur = i.kind() == Some(Kind::BackdropBlur);
             if !is_blur && i.params[0] == 0.0 {
@@ -365,6 +371,7 @@ impl LayersRestFxExt for crate::Renderer {
             if layer_used {
                 self.ensure_backdrop(device, layer_fmt, origin, size);
             }
+            bind_shader_backdrops(self, device, &shaders);
         }
         let extra = &self.extra;
         let blur = &mut self.backdrop_blur;
@@ -564,6 +571,41 @@ impl LayersRestFxExt for crate::Renderer {
 #[doc(hidden)]
 pub fn unconfirmed_extra_passes(renderer: &crate::Renderer) -> usize {
     collect_layer_stats(renderer, true).extra_passes
+}
+
+/// The layers drawn this frame whose shader reads what is under them, and whether each composites
+/// into another layer rather than the frame.
+fn shaders_over_backdrop(renderer: &crate::Renderer) -> Vec<(usize, bool)> {
+    let Some(fx) = renderer.layers.fx.layers_ref() else { return Vec::new() };
+    fx.plan
+        .iter()
+        .enumerate()
+        .filter(|&(index, _)| {
+            fx.targets
+                .get(index)
+                .and_then(Option::as_ref)
+                .and_then(|t| t.shader.as_ref())
+                .is_some_and(|s| s.active() && s.reads_backdrop)
+        })
+        .filter_map(|(index, layer)| {
+            let (target, _) = renderer.effect_target(layer.begin)?;
+            Some((index, target.is_some()))
+        })
+        .collect()
+}
+
+/// Binds each such layer's shader to the pooled copy of the pass it composites into.
+fn bind_shader_backdrops(renderer: &mut crate::Renderer, device: &rune_gpu::Device, shaders: &[(usize, bool)]) {
+    let (main_format, layer_format) = (renderer.format, renderer.layer_format());
+    let Some(cache) = renderer.layers.element_shaders.as_ref() else { return };
+    let Some(fx) = renderer.layers.fx.layers_mut() else { return };
+    for &(index, in_layer) in shaders {
+        let format = if in_layer { layer_format } else { main_format };
+        let Some(backdrop) = renderer.backdrops.iter().find(|b| b.format == format) else { continue };
+        if let Some(scratch) = fx.targets[index].as_mut().and_then(|t| t.shader.as_mut()) {
+            cache.bind_backdrop(device, scratch, &backdrop.view, &renderer.images);
+        }
+    }
 }
 
 fn collect_layer_stats(renderer: &crate::Renderer, skip_confirmed: bool) -> LayerStats {

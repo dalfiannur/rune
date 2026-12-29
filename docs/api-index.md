@@ -1066,7 +1066,7 @@ marked with `` `[cfg(...)]` ``. Search with e.g. `rg on_input_change docs/api-in
 - `El::set_w_full(&mut self) -> &mut Self` — `El::w_full` in place. [crates/rune-el/src/el/layout.rs:296]
 - `El::set_wheel_scrolls(&mut self, key: impl Into<String>) -> &mut Self` — `El::wheel_scrolls` in place. [crates/rune-el/src/el/scroll.rs:170]
 - `El::set_wrap(&mut self) -> &mut Self` — `El::wrap` in place. [crates/rune-el/src/el/text/wrap.rs:56]
-- `El::shader(self, shader: ElementShader) -> Self` — Runs a custom WGSL fragment shader over this element and its rendered subtree. [crates/rune-el/src/el/shader.rs:525]
+- `El::shader(self, shader: ElementShader) -> Self` — Runs a custom WGSL fragment shader over this element and its rendered subtree. [crates/rune-el/src/el/shader.rs:543]
 - `El::shadow(self, y: f32, blur: f32, color: Color) -> Self` — An outer drop shadow offset by `(0, y)` with CSS `blur` radius (`blur = 2σ`; pass `2.0 * r` to match `CALayer.shadowRadius`). [crates/rune-el/src/el/visuals/paint.rs:112]
 - `El::shadow_outside(self) -> Self` — Clip outer shadows (`Self::shadow`, `Self::box_shadow`, `Self::stuck_shadow`) to outside the border box even when unfilled (`alpha == 0`), matching CSS `box-shadow` (inset… [crates/rune-el/src/el/visuals/paint.rs:142]
 - `El::shadow_sequence(self, frames: rune_motion::ShadowSequence) -> Self` — A box-shadow keyframe sequence (`ShadowBeat`) on the shared render clock driving this element's first `El::box_shadow` (offset, blur, spread and alpha multiplier): one-shot… [crates/rune-el/src/el/motion.rs:698]

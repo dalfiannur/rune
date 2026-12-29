@@ -363,6 +363,7 @@ impl LayersEncodeFxExt for crate::Renderer {
                     encoder,
                     shader,
                     &target.view,
+                    false,
                 );
             }
             if let Some(blur) = &target.blur {
@@ -447,6 +448,22 @@ impl LayersEncodeFxExt for crate::Renderer {
             self.draw_plain(pass, format, cursor..l.begin, target, true, hook);
             let disposition = fx.planner.dispositions.get(index).copied().unwrap_or(Disposition::Skip);
             if let (Disposition::Render { .. } | Disposition::Cached { .. }, Some(t)) = (disposition, &fx.targets[index]) {
+                // The backdrop bound is of the frame's or the layers' format, not an extra one.
+                let bound = if target.is_some() { self.layer_format() } else { self.format };
+                if let Some(shader) = t.shader.as_ref().filter(|s| s.active() && s.reads_backdrop)
+                    && format == bound
+                    && let Some(sh) = element_shader::hooks::get()
+                    && let Some(cache) = self.layers.element_shaders.as_ref()
+                {
+                    // Shade again with what is under the layer now; the layer pass shaded it
+                    // over nothing, which stays where the target can't be copied.
+                    let rect = disposition.rect();
+                    let (origin, size) = self.target_frame(target);
+                    let under = [[rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]];
+                    let _ = pass.split(self, format, origin, size, target.is_some(), Some(&under), |encoder, _| {
+                        (sh.encode_layer_shader)(cache, encoder, shader, &t.view, true);
+                    });
+                }
                 let blend_mode = if !l.blend_mode.is_normal() {
                     l.blend_mode
                 } else {

@@ -49,6 +49,8 @@ pub struct ElementShaderDraw {
     pub param_count: u32,
     pub pending: ShaderPending,
     pub textures: [ElementShaderTexture; MAX_SHADER_TEXTURES],
+    /// The shader reads what is under the layer, so it runs as the layer composites.
+    pub backdrop: bool,
     pub state_hash: u64,
 }
 
@@ -75,10 +77,18 @@ impl ElementShaderDraw {
             param_count,
             pending: ShaderPending::Unshaded,
             textures: [ElementShaderTexture::default(); MAX_SHADER_TEXTURES],
+            backdrop: false,
             state_hash: 0,
         };
         draw.refresh_hash();
         draw
+    }
+
+    /// Sets whether the shader reads what is under the layer.
+    pub fn with_backdrop(mut self, backdrop: bool) -> Self {
+        self.backdrop = backdrop;
+        self.refresh_hash();
+        self
     }
 
     /// Sets how this layer behaves while its shader pipeline is compiling asynchronously.
@@ -127,6 +137,7 @@ impl ElementShaderDraw {
         h.write_u32(self.time.to_bits());
         h.write_u32(self.param_count);
         h.write_u8(self.pending as u8);
+        h.write_u8(u8::from(self.backdrop));
         let active_vecs = (self.param_count as usize).div_ceil(4).min(16);
         for v in &self.params[..active_vecs] {
             for lane in v {

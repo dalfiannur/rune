@@ -39,6 +39,9 @@ pub struct UniformBlock {
     pub srgb_blend: u32,
     pub params: [[f32; 4]; 16],
     pub tex: [ShaderTexUniform; MAX_SHADER_TEXTURES],
+    /// Where the layer's first pixel sits in the window, for reading the backdrop.
+    pub window_offset: [f32; 2],
+    pub pad: [f32; 2],
 }
 
 const _: () = {
@@ -47,7 +50,8 @@ const _: () = {
     assert!(offset_of!(ShaderTexUniform, place_rect) == 16);
     assert!(offset_of!(ShaderTexUniform, size) == 32);
     assert!(offset_of!(ShaderTexUniform, flags) == 40);
-    assert!(size_of::<UniformBlock>() == 496);
+    assert!(size_of::<UniformBlock>() == 512);
+    assert!(offset_of!(UniformBlock, window_offset) == 496);
     assert!(offset_of!(UniformBlock, size) == 0);
     assert!(offset_of!(UniformBlock, pixel_size) == 8);
     assert!(offset_of!(UniformBlock, layer_offset) == 16);
@@ -66,6 +70,7 @@ crate::pod::impl_pod_zeroable!(UniformBlock {
     size: [f32; 2], pixel_size: [f32; 2], layer_offset: [f32; 2], layer_size: [f32; 2],
     scale: f32, time: f32, param_count: u32, srgb_blend: u32,
     params: [[f32; 4]; 16], tex: [ShaderTexUniform; MAX_SHADER_TEXTURES],
+    window_offset: [f32; 2], pad: [f32; 2],
 });
 
 impl UniformBlock {
@@ -107,6 +112,8 @@ impl UniformBlock {
             srgb_blend: u32::from(srgb_blend),
             params: draw.params,
             tex,
+            window_offset: [finite_or(layer_rect[0], 0.0), finite_or(layer_rect[1], 0.0)],
+            pad: [0.0; 2],
         }
     }
 }
@@ -182,6 +189,7 @@ pub fn build_base(device: &rune_gpu::Device) -> super::super::pipelines::cache::
             tex_entry(4),
             tex_entry(5),
             tex_entry(6),
+            tex_entry(7),
         ],
     });
     let pipeline_layout = device.create_pipeline_layout(&rune_gpu::PipelineLayoutDescriptor {

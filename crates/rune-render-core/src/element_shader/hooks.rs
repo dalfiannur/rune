@@ -18,7 +18,7 @@ pub struct ElementShaderRenderHooks {
     pub prepare_layer_shader:
         fn(&mut Renderer, &rune_gpu::Device, &rune_staging::Staging, usize, usize, [f32; 4]),
     pub encode_layer_shader:
-        fn(&Cache, &mut rune_gpu::CommandEncoder, &Scratch, &rune_gpu::TextureView),
+        fn(&Cache, &mut rune_gpu::CommandEncoder, &Scratch, &rune_gpu::TextureView, bool),
     pub cancel_worker_pending: fn(&mut CompileWorker),
     pub detach_shared_watchers: fn(&mut CompileWorker),
 }

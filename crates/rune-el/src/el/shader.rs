@@ -303,6 +303,7 @@ pub struct ElementShader {
     textures: Vec<ShaderTexture>,
     clock: bool,
     pending: ShaderPending,
+    backdrop: bool,
 }
 
 impl ElementShader {
@@ -315,7 +316,24 @@ impl ElementShader {
             textures: Vec::new(),
             clock: false,
             pending: ShaderPending::Unshaded,
+            backdrop: false,
         }
+    }
+
+    /// Lets the shader read what is painted under the element, with `rune_backdrop(in.pos)`, as
+    /// CSS's `mix-blend-mode` does: the shader then runs as the layer composites, and its output
+    /// still composites source-over. Inside an isolated layer the backdrop is what that layer has
+    /// drawn so far. Where the backdrop can't be copied, and on `CpuPainter`, it reads
+    /// transparent.
+    pub fn backdrop(mut self, on: bool) -> Self {
+        self.backdrop = on;
+        self
+    }
+
+    /// Whether the shader reads what is under the element (`Self::backdrop`).
+    #[inline]
+    pub const fn reads_backdrop(&self) -> bool {
+        self.backdrop
     }
 
     /// Appends an auxiliary [`Pixels`] texture input bound to the next available shader slot

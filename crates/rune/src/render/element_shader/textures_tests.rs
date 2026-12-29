@@ -113,7 +113,7 @@ fn assert_rgba_near(actual: [u8; 4], expected: [u8; 4], tol: u8, label: &str) {
 fn element_shader_texture_slots_capacity_abi_and_equality() {
     assert_eq!(MAX_SHADER_TEXTURES, 4);
     assert_eq!(std::mem::size_of::<ShaderTexUniform>(), 48);
-    assert_eq!(std::mem::size_of::<UniformBlock>(), 496);
+    assert_eq!(std::mem::size_of::<UniformBlock>(), 512);
 
     let p0 = solid_pixels(4, 4, [255, 0, 0, 255]);
     let p1 = solid_pixels(8, 8, [0, 255, 0, 255]);

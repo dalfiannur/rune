@@ -25,6 +25,7 @@ impl Cache {
         src_view: &rune_gpu::TextureView,
         uniforms: &rune_gpu::Buffer,
         tex_views: [&rune_gpu::TextureView; MAX_SHADER_TEXTURES],
+        backdrop: &rune_gpu::TextureView,
     ) -> rune_gpu::BindGroup {
         device.create_bind_group(&rune_gpu::BindGroupDescriptor {
             label: Some("element shader bind group"),
@@ -58,6 +59,10 @@ impl Cache {
                     binding: 6,
                     resource: rune_gpu::BindingResource::TextureView(tex_views[3]),
                 },
+                rune_gpu::BindGroupEntry {
+                    binding: 7,
+                    resource: rune_gpu::BindingResource::TextureView(backdrop),
+                },
             ],
         })
     }
@@ -89,6 +94,7 @@ impl Cache {
             &view,
             &uniforms,
             [&self.empty_view; MAX_SHADER_TEXTURES],
+            &self.empty_view,
         );
         Scratch {
             texture,
@@ -96,6 +102,8 @@ impl Cache {
             uniforms,
             base_bind_group,
             tex_bind_group: None,
+            backdrop_bind_group: None,
+            reads_backdrop: false,
             pipeline_hash: None,
             size: [0.0; 2],
             last_key: None,
@@ -107,14 +115,35 @@ impl Cache {
         }
     }
 
+    /// Binds the copy of what is under the layer, for a shader that reads it as it composites.
+    pub fn bind_backdrop(
+        &self,
+        device: &rune_gpu::Device,
+        scratch: &mut Scratch,
+        backdrop: &rune_gpu::TextureView,
+        images: &[Option<(crate::upload::ImageSlotTexture, rune_gpu::BindGroup)>],
+    ) {
+        let owned = sampled_pages(&scratch.bound_pages, images);
+        let tex_views = std::array::from_fn(|i| owned[i].as_ref().unwrap_or(&self.empty_view));
+        scratch.backdrop_bind_group = Some(self.create_bind_group(
+            device,
+            &scratch.view,
+            &scratch.uniforms,
+            tex_views,
+            backdrop,
+        ));
+    }
+
     /// Runs the compiled fragment shader reading `scratch.texture` (`t_src`) and any bound
     /// auxiliary textures (`t_tex0`..`t_tex3`), writing into `destination` (the layer's
-    /// composite target).
+    /// composite target). `over_backdrop` reads what `bind_backdrop` bound, and does nothing
+    /// without it; otherwise the backdrop reads transparent.
     pub fn encode(
         &self,
         encoder: &mut rune_gpu::CommandEncoder,
         scratch: &Scratch,
         destination: &rune_gpu::TextureView,
+        over_backdrop: bool,
     ) {
         let Some(hash) = scratch.pipeline_hash else { return };
         let Some(CompileState::Working(pipeline)) =
@@ -127,7 +156,12 @@ impl Cache {
         let Some([vw, vh]) = clamp_viewport(scratch.size, dst_tex.width(), dst_tex.height()) else {
             return;
         };
-        let bind_group = scratch.tex_bind_group.as_ref().unwrap_or(&scratch.base_bind_group);
+        let bind_group = if over_backdrop {
+            let Some(bound) = &scratch.backdrop_bind_group else { return };
+            bound
+        } else {
+            scratch.tex_bind_group.as_ref().unwrap_or(&scratch.base_bind_group)
+        };
         let mut pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
             label: Some("element shader"),
             color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
@@ -148,6 +182,18 @@ impl Cache {
     }
 }
 
+/// Level 0 of each bound atlas page.
+fn sampled_pages(
+    bound: &[Option<(usize, u64)>; MAX_SHADER_TEXTURES],
+    images: &[Option<(crate::upload::ImageSlotTexture, rune_gpu::BindGroup)>],
+) -> [Option<rune_gpu::TextureView>; MAX_SHADER_TEXTURES] {
+    std::array::from_fn(|i| {
+        let (page, _) = bound[i]?;
+        let (tex, _) = images.get(page)?.as_ref()?;
+        Some(crate::pipelines::descriptors::sampled_image_view_mip(tex, 0))
+    })
+}
+
 /// Per-target input texture, uniform buffer, and auxiliary image bindings for an active element
 /// shader pass.
 pub struct Scratch {
@@ -156,6 +202,9 @@ pub struct Scratch {
     pub uniforms: rune_staging::OwnedBuffer,
     pub base_bind_group: rune_gpu::BindGroup,
     pub tex_bind_group: Option<rune_gpu::BindGroup>,
+    /// The bindings with the backdrop, made again each frame that shades over it.
+    pub backdrop_bind_group: Option<rune_gpu::BindGroup>,
+    pub reads_backdrop: bool,
     pub pipeline_hash: Option<u64>,
     pub size: [f32; 2],
     pub last_key: Option<(u64, [u32; 4], bool, u8)>,
@@ -191,6 +240,7 @@ impl Scratch {
     /// Drops any auxiliary texture bind group referencing image atlas pages (used on
     /// `Renderer::clear_images` so freed GPU image textures are never pinned).
     pub fn clear_image_bindings(&mut self) {
+        self.backdrop_bind_group = None;
         if self.tex_bind_group.take().is_some() || self.bound_pages.iter().any(Option::is_some) {
             self.bound_pages = [None; MAX_SHADER_TEXTURES];
             self.last_key = None;
@@ -251,14 +301,9 @@ impl Scratch {
             self.bound_pages = [None; MAX_SHADER_TEXTURES];
             return true;
         }
-        let owned_views: [Option<rune_gpu::TextureView>; MAX_SHADER_TEXTURES] =
-            std::array::from_fn(|i| {
-                let (page, _) = target_bound[i]?;
-                let (tex, _) = images.get(page)?.as_ref()?;
-                Some(crate::pipelines::descriptors::sampled_image_view_mip(tex, 0))
-            });
+        let owned_views = sampled_pages(&target_bound, images);
         let tex_views = std::array::from_fn(|i| owned_views[i].as_ref().unwrap_or(&cache.empty_view));
-        self.tex_bind_group = Some(cache.create_bind_group(device, &self.view, &self.uniforms, tex_views));
+        self.tex_bind_group = Some(cache.create_bind_group(device, &self.view, &self.uniforms, tex_views, &cache.empty_view));
         self.bound_pages = target_bound;
         true
     }
@@ -295,6 +340,8 @@ impl Scratch {
         page_bindings: &crate::layers_core::page_bindings::PageBindings,
     ) {
         self.pipeline_hash = Some(pipeline_hash);
+        self.reads_backdrop = draw.backdrop;
+        self.backdrop_bind_group = None;
         self.size = [layer_rect[2], layer_rect[3]];
         self.pending_layer_rect = layer_rect;
         self.pending_srgb_blend = srgb_blend;

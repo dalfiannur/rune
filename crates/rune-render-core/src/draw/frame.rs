@@ -326,7 +326,7 @@ impl Renderer {
         if owns_ring {
             self.frame_draw_counters.mark_timestamps_written();
         }
-        let blurs = self.has_backdrop_blur();
+        let splits = self.has_backdrop_blur() || self.layers_read_backdrop;
         let raw_range = 0..self.count;
         let range = self.cleared_range(view, &load, self.format, raw_range.clone());
         self.frame_draw_counters.add_pass();
@@ -344,7 +344,7 @@ impl Renderer {
             multiview_mask: None,
         });
         let unscaled = pass::apply_subrect_viewport(&mut pass, view, self.target_frame(None).1);
-        if !blurs {
+        if !splits {
             self.validate_layer_range(&range);
             let mut active = ActivePass::borrowed(&mut pass)
                 .with_opaque(load_is_opaque(&load))
@@ -357,7 +357,7 @@ impl Renderer {
             if read_tiled { self.record_tiled_layer_reads(encoder); }
             return None;
         }
-        // Backdrop blurs split the frame pass, which needs it owned along with the encoder.
+        // Backdrop reads split the frame pass, which needs it owned along with the encoder.
         let pass = pass.forget_lifetime();
         let root_clear_bits = allow_cached_blur.then(|| self.root_pass_clear_bits(view, &load, &raw_range, unscaled)).flatten();
         let cached_blur_epoch = allow_cached_blur.then(|| self.whole_pass_cached_blur_epoch(view, self.format, &load, &raw_range, unscaled)).flatten();

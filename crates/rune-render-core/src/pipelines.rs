@@ -381,6 +381,7 @@ impl Renderer {
             effects: Vec::new(),
             backdrops: Vec::new(),
             backdrop_used: false,
+            layers_read_backdrop: false,
             backdrop_blur: None,
             breakers: Default::default(),
             uber_check,
